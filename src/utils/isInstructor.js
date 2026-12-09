@@ -7,5 +7,5 @@ export function isInstructor(user) {
   // TEMPORARY BOOTSTRAP LOGIC
   // Replace this later with custom claims or Firestore roles
 
-  return email === "kamil.k@cmr.edu.in";
+  return email === "routetokamil@gmail.com";
 }

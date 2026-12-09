@@ -9,10 +9,7 @@ const OPENAI_API_KEY = defineSecret("OPENAI_API_KEY");
 const checkAnswersWithAI = async (req, res) => {
   // ---- CORS ----
   res.set("Access-Control-Allow-Origin", "*");
-  res.set(
-    "Access-Control-Allow-Headers",
-    "Content-Type, Authorization"
-  );
+  res.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
   res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
 
   if (req.method === "OPTIONS") {
@@ -68,7 +65,6 @@ const checkAnswersWithAI = async (req, res) => {
     /* ---------- PROMPT ---------- */
 
     let questionsBlock = "";
-
     items.forEach((q, i) => {
       questionsBlock +=
         "Question " + (i + 1) + ":\n" +
@@ -119,14 +115,11 @@ const checkAnswersWithAI = async (req, res) => {
     console.log("RAW AI RESPONSE >>>", raw);
 
     let parsed;
-
     try {
       parsed = JSON.parse(raw);
     } catch (e) {
       console.error("JSON PARSE FAILED:", raw);
-      return res.status(500).json({
-        error: "Invalid AI JSON response",
-      });
+      return res.status(500).json({error: "Invalid AI JSON response"});
     }
 
     const results = parsed.results.map((r, idx) => {
@@ -145,12 +138,9 @@ const checkAnswersWithAI = async (req, res) => {
     });
 
     return res.json({results});
-
   } catch (err) {
     console.error("checkAnswersWithAI error:", err);
-    return res.status(500).json({
-      error: "Internal server error",
-    });
+    return res.status(500).json({error: "Internal server error"});
   }
 };
 

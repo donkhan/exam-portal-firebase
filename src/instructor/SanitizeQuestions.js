@@ -7,7 +7,7 @@ import {
   doc,
   updateDoc,
 } from "firebase/firestore";
-import { db } from "../firebase";
+import { db, auth } from "../firebase";
 import { useNavigate, useLocation } from "react-router-dom";
 
 import ConflictResolutionRenderer from "./ConflictResolutionRenderer";
@@ -84,10 +84,15 @@ function SanitizeQuestions() {
         })),
       };
     }
+    const user = auth.currentUser;
+    if (!user) {
+        throw new Error("Please sign in first.");
+    }
+    const idToken = await user.getIdToken();
 
     const res = await fetch(AI_FUNCTION_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json" ,"Authorization": `Bearer ${idToken}` },
       body: JSON.stringify({ items: payload }),
     });
 
