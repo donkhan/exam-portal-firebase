@@ -1,13 +1,19 @@
+
 const OpenAI = require("openai");
+const admin = require("firebase-admin");
 const {defineSecret} = require("firebase-functions/params");
 
-// ✅ Define secret
+// Define secret
 const OPENAI_API_KEY = defineSecret("OPENAI_API_KEY");
 
 const checkAnswersWithAI = async (req, res) => {
   // ---- CORS ----
   res.set("Access-Control-Allow-Origin", "*");
-  res.set("Access-Control-Allow-Headers", "Content-Type");
+  res.set(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization"
+  );
+  res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
 
   if (req.method === "OPTIONS") {
     return res.status(204).send("");
@@ -18,6 +24,35 @@ const checkAnswersWithAI = async (req, res) => {
   }
 
   try {
+    // ---- AUTHENTICATION ----
+    const authHeader = req.headers.authorization || "";
+
+    if (!authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({
+        error: "Authentication required",
+      });
+    }
+
+    const idToken = authHeader.substring(7);
+
+    let decodedToken;
+
+    try {
+      decodedToken = await admin.auth().verifyIdToken(idToken);
+    } catch (error) {
+      return res.status(401).json({
+        error: "Invalid authentication token",
+      });
+    }
+
+    // ---- INSTRUCTOR AUTHORIZATION ----
+    if (decodedToken.email !== "routetokamil@gmail.com") {
+      return res.status(403).json({
+        error: "Only the designated instructor can use this function",
+      });
+    }
+
+    // ---- EXISTING AI LOGIC ----
     const body = req.body || {};
     const items = body.items;
 
@@ -25,7 +60,7 @@ const checkAnswersWithAI = async (req, res) => {
       return res.status(400).json({error: "Invalid payload"});
     }
 
-    // ✅ OpenAI client
+    // OpenAI client
     const openai = new OpenAI({
       apiKey: OPENAI_API_KEY.value(),
     });
@@ -33,6 +68,7 @@ const checkAnswersWithAI = async (req, res) => {
     /* ---------- PROMPT ---------- */
 
     let questionsBlock = "";
+
     items.forEach((q, i) => {
       questionsBlock +=
         "Question " + (i + 1) + ":\n" +
@@ -72,7 +108,7 @@ const checkAnswersWithAI = async (req, res) => {
     const completion = await openai.chat.completions.create({
       model: "gpt-4.1-mini",
       temperature: 0,
-      response_format: {type: "json_object"}, // ✅ HARD JSON MODE
+      response_format: {type: "json_object"},
       messages: [
         {role: "system", content: systemPrompt},
         {role: "user", content: userPrompt},
@@ -83,15 +119,18 @@ const checkAnswersWithAI = async (req, res) => {
     console.log("RAW AI RESPONSE >>>", raw);
 
     let parsed;
+
     try {
       parsed = JSON.parse(raw);
     } catch (e) {
       console.error("JSON PARSE FAILED:", raw);
-      return res.status(500).json({error: "Invalid AI JSON response"});
+      return res.status(500).json({
+        error: "Invalid AI JSON response",
+      });
     }
 
     const results = parsed.results.map((r, idx) => {
-      // ✅ Defensive guard
+      // Defensive guard
       if (typeof r.ai_answer !== "number") {
         throw new Error("ai_answer is not a decimal number");
       }
@@ -106,9 +145,12 @@ const checkAnswersWithAI = async (req, res) => {
     });
 
     return res.json({results});
+
   } catch (err) {
     console.error("checkAnswersWithAI error:", err);
-    return res.status(500).json({error: "Internal server error"});
+    return res.status(500).json({
+      error: "Internal server error",
+    });
   }
 };
 
