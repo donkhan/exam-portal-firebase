@@ -1,3 +1,4 @@
+
 /* eslint-disable */
 const { onDocumentUpdated } = require("firebase-functions/v2/firestore");
 const admin = require("firebase-admin");
@@ -12,112 +13,188 @@ exports.evaluateExamOnSubmit = onDocumentUpdated(
 
     if (!before || !after) return;
 
-    // 🔑 Explicit evaluation trigger
-    if (before.evaluate_request_id === after.evaluate_request_id) {
+    // Evaluate only when submitted changes from false to true.
+    if (before.submitted !== false || after.submitted !== true) {
       return;
     }
 
-    // Prevent double evaluation
-    if (after.status === "EVALUATED") {
-      console.log("Evaluation skipped (already evaluated):", event.params.examId);
-      return;
-    }
+    const attemptRef = event.data.after.ref;
+    const attemptId = event.params.examId;
 
-    console.log("Evaluation started:", event.params.examId);
+    // Claim the attempt to prevent duplicate evaluation.
+    const claimed = await db.runTransaction(async (transaction) => {
+      const attemptSnap = await transaction.get(attemptRef);
 
-    const { answers, questions, course_id: courseId } = after;
-    if (!answers || !questions || !courseId) {
-      console.log("Evaluation aborted (missing data):", event.params.examId);
-      return;
-    }
+      if (!attemptSnap.exists) return false;
 
-    const qSnap = await db
-      .collection("questions")
-      .where("course_id", "==", courseId)
-      .get();
+      const attempt = attemptSnap.data();
 
-    const answerMap = {};
-    qSnap.docs.forEach((doc) => {
-      answerMap[doc.id] = doc.data();
-    });
-
-    let score = 0;
-    let maxScore = 0;
-    let correct = 0;
-    let wrong = 0;
-    let unanswered = 0;
-
-    const questionResults = [];
-
-    questions.forEach((q, index) => {
-      const studentAnswer = answers[index];
-      const correctAnswer = answerMap[q.id]?.correct_answer;
-      const marks = q.marks || 1;
-
-      maxScore += marks;
-
-      let isCorrect = false;
-      let isEvaluated = true;
-
-      const hasCorrectAnswer =
-        correctAnswer !== undefined &&
-        correctAnswer !== null &&
-        !(Array.isArray(correctAnswer) && correctAnswer.length === 0) &&
-        String(correctAnswer).trim() !== "";
-
-      if (!hasCorrectAnswer) {
-        isEvaluated = false;
-      } else if (studentAnswer === undefined) {
-        unanswered++;
-      } else if (q.question_type === "MCQ") {
-        if (
-          Array.isArray(studentAnswer) &&
-          correctAnswer.includes(studentAnswer[0])
-        ) {
-          isCorrect = true;
-        }
-      } else if (q.question_type === "MSQ") {
-        const c = new Set(correctAnswer);
-        const s = new Set(studentAnswer || []);
-        if (c.size === s.size && [...c].every((x) => s.has(x))) {
-          isCorrect = true;
-        }
-      } else if (q.question_type === "FILL_BLANK") {
-        if (
-          String(studentAnswer).trim().toLowerCase() ===
-          String(correctAnswer).trim().toLowerCase()
-        ) {
-          isCorrect = true;
-        }
+      if (attempt.status === "EVALUATED" ||
+          attempt.status === "EVALUATING") {
+        return false;
       }
 
-      if (isEvaluated) {
-        if (isCorrect) {
-          score += marks;
-          correct++;
-        } else if (studentAnswer !== undefined) {
-          wrong++;
-        }
-      }
+      if (attempt.submitted !== true) return false;
 
-      questionResults.push({
-        question_id: q.id,
-        is_correct: isEvaluated ? isCorrect : null,
-        marks_awarded: isEvaluated && isCorrect ? marks : 0,
-        correct_answer: hasCorrectAnswer ? correctAnswer : null,
-        evaluated: isEvaluated,
+      transaction.update(attemptRef, {
+        status: "EVALUATING",
       });
+
+      return true;
     });
 
-    await event.data.after.ref.update({
-      status: "EVALUATED",
-      score,
-      max_score: maxScore,
-      evaluated_at: Date.now(),
-      result_summary: { correct, wrong, unanswered },
-      question_results: questionResults,
-    });
+    if (!claimed) {
+      console.log("Evaluation skipped:", attemptId);
+      return;
+    }
 
-    console.log("Evaluation completed:", event.params.examId);
+    console.log("Evaluation started:", attemptId);
+
+    try {
+      const {
+        answers,
+        questions,
+        course_id: courseId,
+      } = after;
+
+      if (!answers || !questions || !courseId) {
+        throw new Error("Missing answers, questions or course_id");
+      }
+
+      // Retrieve authoritative question documents.
+      const qSnap = await db
+        .collection("questions")
+        .where("course_id", "==", courseId)
+        .get();
+
+      const questionMap = {};
+
+      qSnap.docs.forEach((doc) => {
+        questionMap[doc.id] = doc.data();
+      });
+
+      let score = 0;
+      let maxScore = 0;
+      let correct = 0;
+      let wrong = 0;
+      let unanswered = 0;
+
+      const questionResults = [];
+
+      questions.forEach((q, index) => {
+        const studentAnswer = answers[index];
+
+        // Use trusted question data, not the student's snapshot.
+        const trustedQuestion = questionMap[q.id];
+
+        if (!trustedQuestion) {
+          questionResults.push({
+            question_id: q.id,
+            is_correct: null,
+            marks_awarded: 0,
+            correct_answer: null,
+            evaluated: false,
+          });
+          return;
+        }
+
+        const correctAnswer = trustedQuestion.correct_answer;
+        const marks = trustedQuestion.marks ?? 1;
+        const questionType = trustedQuestion.question_type;
+
+        const hasCorrectAnswer =
+          correctAnswer !== undefined &&
+          correctAnswer !== null &&
+          !(Array.isArray(correctAnswer) && correctAnswer.length === 0) &&
+          String(correctAnswer).trim() !== "";
+
+        if (!hasCorrectAnswer) {
+          questionResults.push({
+            question_id: q.id,
+            is_correct: null,
+            marks_awarded: 0,
+            correct_answer: null,
+            evaluated: false,
+          });
+          return;
+        }
+
+        maxScore += marks;
+
+        let isCorrect = false;
+        let isEvaluated = true;
+
+        if (studentAnswer === undefined) {
+          unanswered++;
+        } else if (questionType === "MCQ") {
+          if (
+            Array.isArray(studentAnswer) &&
+            Array.isArray(correctAnswer) &&
+            correctAnswer.includes(studentAnswer[0])
+          ) {
+            isCorrect = true;
+          }
+        } else if (questionType === "MSQ") {
+          const c = new Set(correctAnswer);
+          const s = new Set(studentAnswer || []);
+
+          if (c.size === s.size && [...c].every((x) => s.has(x))) {
+            isCorrect = true;
+          }
+        } else if (questionType === "FILL_BLANK") {
+          if (
+            String(studentAnswer).trim().toLowerCase() ===
+            String(correctAnswer).trim().toLowerCase()
+          ) {
+            isCorrect = true;
+          }
+        } else {
+          isEvaluated = false;
+          maxScore -= marks;
+        }
+
+        if (isEvaluated) {
+          if (isCorrect) {
+            score += marks;
+            correct++;
+          } else if (studentAnswer !== undefined) {
+            wrong++;
+          }
+        }
+
+        questionResults.push({
+          question_id: q.id,
+          is_correct: isEvaluated ? isCorrect : null,
+          marks_awarded: isEvaluated && isCorrect ? marks : 0,
+          correct_answer: correctAnswer,
+          evaluated: isEvaluated,
+        });
+      });
+
+      await attemptRef.update({
+        status: "EVALUATED",
+        score,
+        max_score: maxScore,
+        evaluated_at: Date.now(),
+        result_summary: {
+          correct,
+          wrong,
+          unanswered,
+        },
+        question_results: questionResults,
+      });
+
+      console.log("Evaluation completed:", attemptId);
+
+    } catch (error) {
+      console.error("Evaluation failed:", attemptId, error);
+
+      await attemptRef.update({
+        status: "EVALUATION_FAILED",
+        evaluation_error: error.message,
+      });
+
+      throw error;
+    }
   }
 );
